@@ -1,23 +1,24 @@
 # "skip" は初回の検索時点ですでに出品されている商品を除外。
 # "notify" は初回に取得したページ内の合致商品も通知。
-first_run = "skip"
-# 各検索語の先頭ページは毎回取得。深い範囲は検索語を交代して巡回。
-search_pages = 2
-deep_pages = 6
+first_run = "notify"
+search_pages = 7
+deep_pages = 10
 max_details = 24
-include_older = false
-older_notification_limit = 3
+include_older = true
+older_notification_limit = 24
 
 [[watch]]
-size = "225/45R17"
-count = 4
-max_total_yen = 30000
+size = "215/45R17"
+count = 1
+max_total_yen = 5000
 condition = "used"
 prefecture = "埼玉県"
+exclude_words = ["アルミ", "引き取り限定", "スタッドレス"]
 
 [[watch]]
-size = "205/55R16"
-count = 4
-max_total_yen = 24000
+size = "225/55R16"
+count = 1
+max_total_yen = 5000
 condition = "used"
 prefecture = "埼玉県"
+exclude_words = ["アルミ", "引き取り限定", "スタッドレス"]
