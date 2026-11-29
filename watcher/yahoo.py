@@ -6,7 +6,7 @@ import json
 import re
 from urllib.parse import quote
 
-from .rules import Watch, normalize, tire_sizes
+from .rules import Watch, normalize, tire_count
 from .shipping import ShippingQuote, yen
 
 
@@ -21,6 +21,13 @@ SHIPPING_RESTRICTION = re.compile(
     r"|別途送料|送料(?:が|は)?(?:別途|かかる|掛かる)"
 )
 LANDLOCKED = frozenset({"栃木県", "群馬県", "埼玉県", "山梨県", "長野県", "岐阜県", "滋賀県", "奈良県"})
+YEN_TEXT = r"([1-9][0-9]*(?:,[0-9]{3})*)円"
+NATIONAL_LOT = re.compile(r"送料『全国一律』\(沖縄・離島を除く\)・([1-9][0-9]?)本⇒" + YEN_TEXT + r"(?![~～]|から)")
+REGIONAL_LOT = re.compile(
+    r"タイヤ([1-9][0-9]?)本の送料は、下記のとおりです。"
+    r"(?:送料について詳しくはこちら!)?((?:\[[^\[\]]+\])+)"
+)
+REGIONAL_ROW = re.compile(r"([一-龯]+(?:/[一-龯]+)*)" + YEN_TEXT)
 
 
 class NextData(HTMLParser):
@@ -74,6 +81,8 @@ class Listing:
     end: datetime
     free_shipping: bool
     fixed_price: bool
+    shipping_timing: str | None = None
+    listed_fees: tuple[int | None, int | None] = (None, None)
 
     @property
     def url(self) -> str:
@@ -96,14 +105,17 @@ def search_page(html: bytes, keyword: str, offset: int) -> tuple[list[Listing], 
             raise ValueError
         listings = []
         for row in rows:
-            if (row.get("isFleamarketItem") is not False or row.get("isShoppingItem") is not False
-                    or not in_tire_category(row["categoryPath"])):
+            if row.get("isFleamarketItem") is not False or not in_tire_category(row["categoryPath"]):
                 continue
             id_, title = row["auctionId"], row["title"]
             if not AUCTION_ID.fullmatch(id_) or not isinstance(title, str) or not title.strip():
                 raise ValueError
-            listings.append(Listing(id_, title, timestamp(row["startTime"]), timestamp(row["endTime"]),
-                                    row.get("isFreeShipping") is True, row.get("isFixedPrice") is True))
+            listings.append(Listing(
+                id_, title, timestamp(row["startTime"]), timestamp(row["endTime"]),
+                row.get("isFreeShipping") is True, row.get("isFixedPrice") is True,
+                row.get("shippingFeeSetTiming"),
+                (yen(row.get("currentPriceShippingFee")), yen(row.get("buyNowPriceShippingFee"))),
+            ))
         return listings, total, page_size
     except (ValueError, KeyError, TypeError, AttributeError):
         raise ValueError("Yahoo: 検索結果の形式またはページ番号を確認できません") from None
@@ -143,21 +155,50 @@ def matches_detail(item: dict, watch: Watch) -> bool:
 
 
 def confirmed_shipping(item: dict, listing: Listing, prefecture: str) -> ShippingQuote | None:
-    # The public HTML verified so far has no buyer-paid rate bound to a destination
-    # and a billing unit. Search result shipping amounts do not establish either.
-    if item.get("chargeForShipping") != "seller" or not listing.free_shipping:
-        return None
     description = item.get("descriptionHtml")
     if not isinstance(description, str) or not description.strip():
         return None
     text = unescape(re.sub(r"<[^>]*>", " ", description))
-    text = re.sub(r"\s+", "", normalize(item["title"] + text))
+    text = re.sub(r"\s+", "", normalize(text))
+    if item.get("chargeForShipping") == "winner":
+        return confirmed_paid_shipping(item, listing, prefecture, text)
+    if item.get("chargeForShipping") != "seller" or not listing.free_shipping:
+        return None
+    text = normalize(item["title"]).replace(" ", "") + text
     # Even a seller-paid flag can coexist with exceptions in the item description.
     if SHIPPING_RESTRICTION.search(text) or prefecture.removesuffix("県") in text:
         return None
     if "離島" in text and prefecture not in LANDLOCKED:
         return None
     return ShippingQuote(prefecture, 0, "lot")
+
+
+def confirmed_paid_shipping(item: dict, listing: Listing, prefecture: str, text: str) -> ShippingQuote | None:
+    # Start with the two formats verified on public item pages. The list amount
+    # corroborates the description; it does not establish the destination or unit.
+    count = tire_count(item["title"])
+    if (prefecture != "埼玉県" or count is None or listing.free_shipping
+            or listing.shipping_timing != "NOW" or item.get("shippingInput") not in (None, "NOW")):
+        return None
+    if re.search(r"個人宅|法人(?:宛|限定|のみ)|会社(?:宛|限定|のみ)|営業所(?:止|留)"
+                 r"|別途送料|追加送料|送料(?:は|が)?別途|送料未定|要見積|発送不可", normalize(item["title"]) + text):
+        return None
+    amounts = {int(amount.replace(",", "")) for tires, amount in NATIONAL_LOT.findall(text)
+               if int(tires) == count}
+    for tires, table in REGIONAL_LOT.findall(text):
+        if int(tires) != count:
+            continue
+        rows = [REGIONAL_ROW.fullmatch(part) for part in table[1:-1].split("][")]
+        if any(row is None for row in rows):
+            return None
+        for row in rows:
+            regions, amount = row.groups()
+            if "関東" in regions.split("/"):
+                amounts.add(int(amount.replace(",", "")))
+    fees = {fee for fee in listing.listed_fees if fee is not None}
+    if len(amounts) != 1 or fees != amounts:
+        return None
+    return ShippingQuote(prefecture, next(iter(amounts)), "lot")
 
 
 def prices(item: dict, fixed: bool) -> tuple[int | None, int | None]:
@@ -179,18 +220,21 @@ class Yahoo:
         self.http = http
 
     def search(self, keyword: str, pages: int) -> list[Listing]:
-        base_url = f"{BASE}/search/search/{quote(keyword, safe='')}/{TIRE_CATEGORY}"
         listings = []
         offset = 1
         for _ in range(pages):
-            url = base_url if offset == 1 else f"{base_url}?b={offset}"
-            html = self.http.request("Yahoo", url, retry=True)
-            rows, total, page_size = search_page(html, keyword, offset)
+            rows, total, page_size = self.page(keyword, offset)
             listings.extend(rows)
             offset += page_size
             if offset > total:
                 break
         return listings
+
+    def page(self, keyword: str, offset: int):
+        base_url = f"{BASE}/search/search/{quote(keyword, safe='')}/{TIRE_CATEGORY}"
+        url = base_url if offset == 1 else f"{base_url}?b={offset}"
+        html = self.http.request("Yahoo", url, retry=True)
+        return search_page(html, keyword, offset)
 
     def detail(self, listing: Listing) -> dict:
         html = self.http.request("Yahoo", listing.url, retry=True)

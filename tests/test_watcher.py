@@ -8,6 +8,7 @@ from unittest import TestCase
 from unittest.mock import Mock
 
 from watcher.__main__ import run
+from watcher.crawl import Crawl, scan
 from watcher.discord import Discord
 from watcher.history import GitHubHistory, History, LocalHistory
 from watcher.http import RequestFailed
@@ -58,6 +59,22 @@ class MatchingTests(TestCase):
         self.assertEqual([w.size for w in load_config(Path("config.toml")).watches],
                          ["225/45R17", "205/55R16"])
 
+    def test_multiple_queries_counts_and_exclusions(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "config.toml"
+            path.write_text(
+                '[[watch]]\nsize="225/45R17"\ncondition="used"\nprefecture="埼玉県"\n'
+                'queries=["225-45r17","225 45 17"]\nexclude_words=["ジャンク","RFT"]\n'
+                '[watch.max_total_yen_by_count]\n"2"=15000\n"4"=30000\n',
+                encoding="utf-8",
+            )
+            watches = load_config(path).watches
+        self.assertEqual({w.query for w in watches}, {"225-45r17", "225 45 17"})
+        self.assertEqual({(w.count, w.max_total_yen) for w in watches}, {(2, 15000), (4, 30000)})
+        self.assertTrue(any(w.matches_title("225/45R17 2本") for w in watches))
+        for suffix in ("ＲＦＴ", "ジャンク"):
+            self.assertFalse(any(w.matches_title(f"225/45R17 4本 {suffix}") for w in watches))
+
     def test_size_variants(self):
         for form in ("225/45R17", "225/45 R17", "225 45 17", "225-45-17", "225/45ZR17", "２２５／４５Ｒ１７"):
             self.assertEqual(tire_sizes(form), {"225/45R17"})
@@ -82,6 +99,20 @@ class MatchingTests(TestCase):
 
 
 class ShippingTests(TestCase):
+    def test_verified_paid_description_formats(self):
+        for text, fee in (
+            ("送料 『 全国一律 』(沖縄・離島を除く)<br>・4本 ⇒ 6200円", 6200),
+            ("タイヤ4本の送料は、下記のとおりです。[ 南東北/関東/信越/北陸/中部 5,590円 ]"
+             "[ 北東北/関西 6450円 ]", 5590),
+        ):
+            item = item_data() | {"chargeForShipping": "winner", "descriptionHtml": text}
+            listing = replace(LISTING, free_shipping=False, shipping_timing="NOW", listed_fees=(fee, None))
+            self.assertEqual(confirmed_shipping(item, listing, "埼玉県").total("埼玉県", 4), fee)
+            self.assertIsNone(confirmed_shipping(item, listing, "東京都"))
+            self.assertIsNone(confirmed_shipping(item, replace(listing, listed_fees=(fee + 1, None)), "埼玉県"))
+            self.assertIsNone(confirmed_shipping(item | {"shippingInput": "LATER"}, listing, "埼玉県"))
+            self.assertIsNone(confirmed_shipping(item | {"title": "225/45R17 2本"}, listing, "埼玉県"))
+
     def test_shipping_calculation_uses_confirmed_unit(self):
         for unit, parcels, expected in (("lot", None, 1400), ("tire", None, 5600),
                                         ("parcel", 2, 2800), ("parcel", None, None)):
@@ -199,3 +230,33 @@ class HistoryTests(TestCase):
         http.request.return_value = b""
         with self.assertRaises(RequestFailed):
             sender.send({})
+
+    def test_deep_scan_rotates_queries_and_advances_with_overlap(self):
+        config = replace(self.config, deep_pages=3)
+        self.yahoo.page.return_value = ([], 1000, 50)
+        crawl = Crawl()
+        queries = ["A", "B"]
+        expected = [[("A", 51), ("A", 101), ("A", 151)],
+                    [("B", 51), ("B", 101), ("B", 151)],
+                    [("A", 151), ("A", 201), ("A", 251)]]
+        for run_number, deep_calls in enumerate(expected):
+            self.yahoo.page.reset_mock()
+            now = NOW + timedelta(minutes=30 * run_number)
+            list(scan(config, self.yahoo, crawl, queries, now, lambda: False))
+            self.assertEqual([call.args for call in self.yahoo.page.call_args_list],
+                             [("A", 1), ("B", 1), *deep_calls])
+            crawl = Crawl.read(crawl.encode())
+
+    def test_older_candidates_respect_cap_and_survive_without_rediscovery(self):
+        config = replace(self.config, first_run="skip", include_older=True, older_notification_limit=1)
+        crawl_store = LocalHistory(self.store.path.with_name("crawl.json"), Crawl)
+        other = replace(LISTING, id="a1234567")
+        self.yahoo.page.return_value = ([LISTING, other], 2, 50)
+        run(config, self.yahoo, self.store, self.send, now=NOW, crawl_store=crawl_store)
+        self.assertEqual(self.send.call_count, 1)
+        self.assertEqual(len(crawl_store.load().pending), 1)
+        self.yahoo.page.return_value = ([], 0, 50)
+        run(config, self.yahoo, self.store, self.send, now=NOW + timedelta(minutes=30),
+            crawl_store=crawl_store)
+        self.assertEqual(self.store.load().sent, {LISTING.id, other.id})
+        self.assertEqual(self.store.load().skip_before, NOW)

@@ -4,3 +4,5 @@ __pycache__/
 .env.*
 state.local.json
 state.local.json.tmp
+crawl.local.json
+crawl.local.json.tmp
