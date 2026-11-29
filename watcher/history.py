@@ -46,14 +46,15 @@ class History:
 
 
 class LocalHistory:
-    def __init__(self, path):
+    def __init__(self, path, record_type=History):
         self.path = path
+        self.record_type = record_type
 
     def load(self) -> History:
         try:
-            return History.read(self.path.read_bytes())
+            return self.record_type.read(self.path.read_bytes())
         except FileNotFoundError:
-            return History()
+            return self.record_type()
 
     def save(self, history: History):
         temp = self.path.with_name(self.path.name + ".tmp")
@@ -62,12 +63,14 @@ class LocalHistory:
 
 
 class GitHubHistory:
-    def __init__(self, http, repository: str, branch: str, token: str):
+    def __init__(self, http, repository: str, branch: str, token: str, *, record_type=History, filename="history.json"):
         if not re.fullmatch(r"[\w.-]+/[\w.-]+", repository) or not branch or not token:
             raise ValueError("GitHub のリポジトリ、ブランチ、トークンを確認してください")
         self.http = http
         self.branch = branch
-        self.url = f"https://api.github.com/repos/{repository}/contents/state/history.json"
+        self.url = f"https://api.github.com/repos/{repository}/contents/state/{filename}"
+        self.filename = filename
+        self.record_type = record_type
         self.headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
                         "X-GitHub-Api-Version": "2022-11-28"}
         self.sha: str | None = None
@@ -80,7 +83,7 @@ class GitHubHistory:
             if (data["type"] != "file" or data["encoding"] != "base64"
                     or re.fullmatch(r"[0-9a-f]{40}", data["sha"]) is None):
                 raise ValueError
-            history = History.read(base64.b64decode("".join(data["content"].split()), validate=True))
+            history = self.record_type.read(base64.b64decode("".join(data["content"].split()), validate=True))
             self.sha = data["sha"]
             return history
         except (ValueError, KeyError, TypeError, AttributeError):
@@ -90,7 +93,7 @@ class GitHubHistory:
         if self.sha is None:
             raise RuntimeError("履歴の保存前に既存ファイルを読み込んでください")
         payload = {
-            "message": "chore: update tire notification history",
+            "message": f"chore: update watcher state ({self.filename})",
             "branch": self.branch, "sha": self.sha,
             "content": base64.b64encode(history.encode()).decode("ascii"),
         }

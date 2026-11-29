@@ -220,18 +220,21 @@ class Yahoo:
         self.http = http
 
     def search(self, keyword: str, pages: int) -> list[Listing]:
-        base_url = f"{BASE}/search/search/{quote(keyword, safe='')}/{TIRE_CATEGORY}"
         listings = []
         offset = 1
         for _ in range(pages):
-            url = base_url if offset == 1 else f"{base_url}?b={offset}"
-            html = self.http.request("Yahoo", url, retry=True)
-            rows, total, page_size = search_page(html, keyword, offset)
+            rows, total, page_size = self.page(keyword, offset)
             listings.extend(rows)
             offset += page_size
             if offset > total:
                 break
         return listings
+
+    def page(self, keyword: str, offset: int):
+        base_url = f"{BASE}/search/search/{quote(keyword, safe='')}/{TIRE_CATEGORY}"
+        url = base_url if offset == 1 else f"{base_url}?b={offset}"
+        html = self.http.request("Yahoo", url, retry=True)
+        return search_page(html, keyword, offset)
 
     def detail(self, listing: Listing) -> dict:
         html = self.http.request("Yahoo", listing.url, retry=True)

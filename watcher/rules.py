@@ -54,9 +54,12 @@ class Watch:
     condition: str
     prefecture: str
     query: str
+    exclude_words: tuple[str, ...] = ()
 
     def matches_title(self, title: str) -> bool:
-        return (not NOT_TIRES_ONLY.search(normalize(title))
+        normalized = normalize(title)
+        return (not NOT_TIRES_ONLY.search(normalized)
+                and not any(word in normalized for word in self.exclude_words)
                 and tire_sizes(title) == {self.size}
                 and tire_count(title) == self.count)
 
@@ -73,6 +76,9 @@ class Config:
     search_pages: int
     max_details: int
     watches: tuple[Watch, ...]
+    deep_pages: int = 0
+    include_older: bool = False
+    older_notification_limit: int = 3
 
 
 def bounded_integer(value: object, minimum: int, maximum: int, name: str) -> int:
@@ -95,18 +101,42 @@ def load_config(path) -> Config:
         if SIZE.fullmatch(size) is None:
             raise ValueError("watch.size にタイヤサイズを1種類指定してください")
         size = next(iter(tire_sizes(size)))
-        count = bounded_integer(row["count"], 1, 20, "watch.count")
-        max_total = bounded_integer(row["max_total_yen"], 1, 10_000_000, "watch.max_total_yen")
         condition = row["condition"]
         if condition not in ("used", "new", "any"):
             raise ValueError('watch.condition は "used"、"new" または "any" にしてください')
         prefecture = row["prefecture"]
         if prefecture not in PREFECTURES:
             raise ValueError("watch.prefecture に都道府県の正式名を指定してください")
-        query = row.get("query", size.lower().replace("/", "-")).strip()
-        if not query or len(query) > 100 or query in {".", ".."} or re.search(r"[/\\?#\x00-\x1f]", query):
-            raise ValueError("watch.query は100文字以内の検索語にしてください（/、\\、?、# は不可）")
-        watches.append(Watch(size, count, max_total, condition, prefecture, query))
+        queries = row.get("queries", [row.get("query", size.lower().replace("/", "-"))])
+        exclude = row.get("exclude_words", [])
+        if "queries" in row and "query" in row:
+            raise ValueError("watch.query と watch.queries はどちらか一方を指定してください")
+        if not isinstance(queries, list) or not queries or not isinstance(exclude, list):
+            raise ValueError("watch.queries と watch.exclude_words は配列にしてください")
+        if any(not isinstance(word, str) or not word.strip() for word in queries + exclude):
+            raise ValueError("検索語・除外ワードは空でない文字列にしてください")
+        budgets = row.get("max_total_yen_by_count")
+        if budgets is None:
+            budgets = {str(bounded_integer(row["count"], 1, 20, "watch.count")): row["max_total_yen"]}
+        elif not isinstance(budgets, dict) or not budgets or "count" in row or "max_total_yen" in row:
+            raise ValueError("本数別予算を使う場合は count と max_total_yen を外してください")
+        if any(not re.fullmatch(r"[1-9]|1[0-9]|20", key) for key in budgets):
+            raise ValueError("本数別予算のキーは 1〜20 にしてください")
+        words = tuple(normalize(word.strip()) for word in exclude)
+        for query in dict.fromkeys(query.strip() for query in queries):
+            if len(query) > 100 or query in {".", ".."} or re.search(r"[/\\?#\x00-\x1f]", query):
+                raise ValueError("検索語は100文字以内にしてください（/、\\、?、# は不可）")
+            for count, value in budgets.items():
+                budget = bounded_integer(value, 1, 10_000_000, "watch.max_total_yen")
+                watch = Watch(size, int(count), budget, condition, prefecture, query, words)
+                watches.append(watch)
     if not watches or len({watch.query for watch in watches}) > 6:
         raise ValueError("監視条件を1件以上、異なる検索語は6件以内で指定してください")
-    return Config(first_run, pages, limit, tuple(watches))
+    deep = bounded_integer(raw.get("deep_pages", 0), 0, 10, "deep_pages")
+    older = raw.get("include_older", False)
+    if type(older) is not bool:
+        raise ValueError("include_older は true または false にしてください")
+    old_limit = bounded_integer(raw.get("older_notification_limit", 3), 1, 24, "older_notification_limit")
+    if deep and pages * len({watch.query for watch in watches}) + deep > 24:
+        raise ValueError("先頭ページ数×検索語数＋deep_pages は24以下にしてください")
+    return Config(first_run, pages, limit, tuple(watches), deep, older, old_limit)
