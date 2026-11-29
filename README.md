@@ -40,7 +40,7 @@ prefecture = "埼玉県"
 1. 完全無料で運用するには、リポジトリが **Public** であることを確認します。公開リポジトリの標準 `ubuntu-latest` ランナーを使用し、キャッシュ、成果物、有料 API は利用しません。非公開リポジトリでは月間無料枠を消費します。[GitHub Actions の料金](https://docs.github.com/en/actions/concepts/billing-and-usage)
 2. Discord のチャンネル設定「連携サービス」で Webhook を作成し、URL をコピーします。GitHub の **Settings → Secrets and variables → Actions → New repository secret** で `DISCORD_WEBHOOK_URL` を登録します。URL はコードや設定ファイルに保存しません。[Discord Webhook の仕様](https://docs.discord.com/developers/resources/webhook#execute-webhook)
 3. `config.toml` を調整し、実装一式を GitHub の既定ブランチ（このリポジトリでは `main`）に反映します。**Settings → Actions → General** でワークフローが許可され、自動発行の `GITHUB_TOKEN` が `contents: write` で履歴ファイルを更新できることを確認します。カスタムトークンの登録は不要です。ブランチ保護や組織ポリシーで直接更新が制限される場合は、履歴の更新を許可できる構成にする必要があります。
-4. **Actions → Yahoo!オークション タイヤ監視 → Run workflow** で既定ブランチを選び、試行をオンにして実行します。検索・詳細取得のログを確認し、試行をオフにすると実際の通知と履歴更新が有効になります。初回の試行は既存出品も候補として表示します。
+4. **Actions → Yahoo!オークション タイヤ監視 → Run workflow** で既定ブランチを選び、「試行（検索のみ）」を選んで実行します。実行結果の **Summary** に検索件数、送料不明件数、条件に合う商品へのリンクが表示されます。「本番（Discord通知）」を選ぶと、実際の通知と履歴更新が有効になります。初回の試行は既存出品も候補として表示します。
 5. 定期実行は日本時間の毎時17分・47分です。Actions が混雑していると実行が遅延または省略される場合があります。公開リポジトリに60日間アクティビティがなければ、GitHub は定期実行を無効化することがあります。[GitHub Actions の定期実行仕様](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
 
 ## ローカル実行とログ

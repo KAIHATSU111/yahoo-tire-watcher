@@ -42,7 +42,9 @@ def run(config, yahoo, history_store, send=None, *, now=None):
 
     # Unknown paid rates cannot block known free-shipping candidates.
     candidates.sort(key=lambda entry: (entry[0].free_shipping, entry[0].start), reverse=True)
-    failures = matches = 0
+    failures = 0
+    matches = []
+    unknown_shipping = set()
     for listing, watches in candidates[:config.max_details]:
         try:
             item = yahoo.detail(listing)
@@ -65,13 +67,13 @@ def run(config, yahoo, history_store, send=None, *, now=None):
             quote = confirmed_shipping(item, listing, watch.prefecture)
             shipping = quote.total(watch.prefecture, watch.count) if quote else None
             if shipping is None:
+                unknown_shipping.add(listing.id)
                 log.info("%s: %s向け送料は不明", listing.id, watch.prefecture)
                 continue
             current, buy_now = prices(item, listing.fixed_price)
             if not any(value is not None and value + shipping <= watch.max_total_yen
                        for value in (current, buy_now)):
                 continue
-            matches += 1
             if send is not None:
                 try:
                     send(notification(listing, watch, shipping, current, buy_now))
@@ -81,12 +83,32 @@ def run(config, yahoo, history_store, send=None, *, now=None):
                 next_history = replace(history.record(listing.id), initialized=True)
                 history_store.save(next_history)
                 history = next_history
+            matches.append(listing)
             log.info("%s: %s", listing.id, "通知済み" if send is not None else "条件に一致（試行）")
             break
     if send is not None and not history.initialized and not failures:
         history_store.save(replace(history, initialized=True))
     log.info("集計 検索ID=%s 詳細候補=%s 詳細対象=%s 一致=%s 詳細エラー=%s",
-             len(listings), len(candidates), min(len(candidates), config.max_details), matches, failures)
+             len(listings), len(candidates), min(len(candidates), config.max_details), len(matches), failures)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        result_name = "通知済み" if send is not None else "条件に一致"
+        lines = [
+            f"## タイヤ監視の結果（{'本番' if send is not None else '試行'}）",
+            "",
+            f"- 検索で取得した出品: {len(listings)} 件",
+            f"- 詳細確認の対象: {min(len(candidates), config.max_details)} / {len(candidates)} 件",
+            f"- 送料不明の判定があった出品: {len(unknown_shipping)} 件",
+            f"- {result_name}: {len(matches)} 件",
+            f"- 詳細取得エラー: {failures} 件",
+        ]
+        if send is None:
+            lines.extend(["", "試行では Discord 送信や履歴の書き込みは行いません。"])
+        if matches:
+            lines.extend(["", "### 該当した出品",
+                          *(f"- [商品 {item.id}]({item.url})" for item in matches)])
+        with Path(summary).open("a", encoding="utf-8") as file:
+            file.write("\n".join(lines) + "\n")
     return 1 if failures else 0
 
 
