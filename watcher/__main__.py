@@ -40,8 +40,7 @@ def run(config, yahoo, history_store, send=None, *, now=None):
         if watches:
             candidates.append((listing, watches))
 
-    # Unknown paid rates cannot block known free-shipping candidates.
-    candidates.sort(key=lambda entry: (entry[0].free_shipping, entry[0].start), reverse=True)
+    candidates.sort(key=lambda entry: entry[0].start, reverse=True)
     failures = 0
     matches = []
     unknown_shipping = set()

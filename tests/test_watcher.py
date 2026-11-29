@@ -82,6 +82,20 @@ class MatchingTests(TestCase):
 
 
 class ShippingTests(TestCase):
+    def test_verified_paid_description_formats(self):
+        for text, fee in (
+            ("送料 『 全国一律 』(沖縄・離島を除く)<br>・4本 ⇒ 6200円", 6200),
+            ("タイヤ4本の送料は、下記のとおりです。[ 南東北/関東/信越/北陸/中部 5,590円 ]"
+             "[ 北東北/関西 6450円 ]", 5590),
+        ):
+            item = item_data() | {"chargeForShipping": "winner", "descriptionHtml": text}
+            listing = replace(LISTING, free_shipping=False, shipping_timing="NOW", listed_fees=(fee, None))
+            self.assertEqual(confirmed_shipping(item, listing, "埼玉県").total("埼玉県", 4), fee)
+            self.assertIsNone(confirmed_shipping(item, listing, "東京都"))
+            self.assertIsNone(confirmed_shipping(item, replace(listing, listed_fees=(fee + 1, None)), "埼玉県"))
+            self.assertIsNone(confirmed_shipping(item | {"shippingInput": "LATER"}, listing, "埼玉県"))
+            self.assertIsNone(confirmed_shipping(item | {"title": "225/45R17 2本"}, listing, "埼玉県"))
+
     def test_shipping_calculation_uses_confirmed_unit(self):
         for unit, parcels, expected in (("lot", None, 1400), ("tire", None, 5600),
                                         ("parcel", 2, 2800), ("parcel", None, None)):
