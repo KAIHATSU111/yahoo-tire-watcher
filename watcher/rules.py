@@ -87,7 +87,7 @@ def load_config(path) -> Config:
     first_run = raw.get("first_run", "skip")
     if first_run not in ("skip", "notify"):
         raise ValueError('first_run は "skip" または "notify" にしてください')
-    pages = bounded_integer(raw.get("search_pages", 2), 1, 3, "search_pages")
+    pages = bounded_integer(raw.get("search_pages", 2), 1, 10, "search_pages")
     limit = bounded_integer(raw.get("max_details", 12), 1, 24, "max_details")
     watches = []
     for row in raw.get("watch", []):

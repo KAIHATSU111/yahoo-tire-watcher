@@ -1,8 +1,9 @@
 # "skip" は初回の検索時点ですでに出品されている商品を除外。
 # "notify" は初回に取得したページ内の合致商品も通知。
 first_run = "skip"
-search_pages = 2
-max_details = 12
+# 検索語ごとに最大10ページまで取得できます。
+search_pages = 5
+max_details = 24
 
 [[watch]]
 size = "225/45R17"
