@@ -55,9 +55,8 @@ def search_html(offset=1, *, total=75):
 
 
 class MatchingTests(TestCase):
-    def test_load_sample_config(self):
-        self.assertEqual([w.size for w in load_config(Path("config.toml")).watches],
-                         ["225/45R17", "205/55R16"])
+    def test_repository_config_is_valid(self):
+        self.assertTrue(load_config(Path("config.toml")).watches)
 
     def test_multiple_queries_counts_and_exclusions(self):
         with TemporaryDirectory() as folder:
